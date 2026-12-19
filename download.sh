@@ -1,6 +1,6 @@
 #!/bin/bash
 # shellcheck disable=SC2001
-set -euo pipefail #exit on error, undefined and prevent pipeline errors
+set -euox pipefail #exit on error, undefined and prevent pipeline errors
 IFS=$'\n\t'
 
 SNSP_DIR=clean/snsp-data
@@ -25,6 +25,7 @@ download_and_unzip() {
   local url="$1"
   local regex="$2"
   local filename="$3"
+  local sharepoint="${4:-false}"
 
   local link
   link=$(extract_link "$url" "$regex")
@@ -35,10 +36,47 @@ download_and_unzip() {
   echo "-==============-"
 
   # Download the ZIP file. Add &download=1" to force sharepoint to download
-  wget -q -O "$SNSP_DIR"/"$filename".zip $(append_download "$link")
+  if [[ "$sharepoint" != "true" ]]; then
+    wget -q -O "$SNSP_DIR"/"$filename".zip "$(append_download "$link")"
+  else
+    download_sharepoint "$link" "$filename"
+  fi
   biggest_file=$(unzip -l "$SNSP_DIR"/"$3".zip | grep -P "^[ 0-9]+\d{4}-\d{2}-\d{2}" | sort -k 1 -nr | sed 's/\S   /|/g' | cut -d'|' -f 2 | head -n 1)
   unzip -o "$SNSP_DIR"/"$filename".zip "$biggest_file" -d "$SNSP_DIR"
   mv "$SNSP_DIR"/"$biggest_file" "$SNSP_DIR"/"$filename"
+}
+
+download_sharepoint() {
+  local share_url="$1"
+  local filename="$2"
+  local output="$SNSP_DIR"/"$filename".zip
+
+  # Extract the SharePoint site and personal path
+  local base="${share_url%%/_layouts/*}"
+  base="${base#https://}"
+
+  # Extract query parameters
+  local query="${share_url#*\?}"
+  local id share
+
+  id=$(printf '%s' "$query" | sed -n 's/.*[?&]*id=\([^&]*\).*/\1/p')
+  share=$(printf '%s' "$query" | sed -n 's/.*[?&]*share=\([^&]*\).*/\1/p')
+
+  if [[ -z "$id" || -z "$share" ]]; then
+    echo "Could not extract id or share token" >&2
+    return 1
+  fi
+
+  local url="https://${base}/_layouts/15/download.aspx?SourceUrl=${id}&share=${share}"
+
+  wget --content-disposition -O "$output" "$url"
+
+  # Verify that the downloaded file is actually a ZIP
+  if [[ $? -ne 0 ]] || ! file "$output" | grep -q 'Zip archive'; then
+    echo "Download failed or response is not a ZIP file" >&2
+    rm -f "$output"
+    return 1
+  fi
 }
 
 download_municipal() {
@@ -95,11 +133,11 @@ download_and_unzip "$DOWNLOAD_URL" "$TEXT_FUERO_COMUN_ESTADOS_VICTIMAS" "estados
 download_and_unzip "$DOWNLOAD_URL" "$TEXT_FUERO_COMUN_MUNICIPIOS" "municipios2015.csv"
 
 # Download metodología 2026 a la fecha
-download_and_unzip "$DOWNLOAD_URL" ".*2026 \(Fuero com.*?n[ ]*-[ ]*Delitos\). Incidencia delictiva estatal" "estados2026.csv"
+download_and_unzip "$DOWNLOAD_URL" ".*2026 \(Fuero com.*?n[ ]*-[ ]*Delitos\). Incidencia delictiva estatal" "estados2026.csv" true
 
-download_and_unzip "$DOWNLOAD_URL" ".*2026 \(Fuero com.*?n[ ]*-[ ]*V.*?ctimas\). Incidencia delictiva estatal" "estados_victimas2026.csv"
+download_and_unzip "$DOWNLOAD_URL" ".*2026 \(Fuero com.*?n[ ]*-[ ]*V.*?ctimas\). Incidencia delictiva estatal" "estados_victimas2026.csv" true
 
-download_and_unzip "$DOWNLOAD_URL" ".*2026 \(Fuero com.*?n[ ]*-[ ]*Delitos\). Incidencia delictiva municipal" "municipios2026.csv"
+download_and_unzip "$DOWNLOAD_URL" ".*2026 \(Fuero com.*?n[ ]*-[ ]*Delitos\). Incidencia delictiva municipal" "municipios2026.csv" true
 
 compare_headers "estados2015.csv" "estados2026.csv"
 compare_headers "estados_victimas2015.csv" "estados_victimas2026.csv"
